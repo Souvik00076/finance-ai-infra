@@ -18,9 +18,29 @@ services:
       retries: 5
       start_period: 15s
 
+  # Local MongoDB, so dev never touches the production database.
+  # Single-node replica set: the backend saves expenses in transactions, which need one.
+  mongo:
+    image: mongo:7
+    container_name: spendly-mongo-dev
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27018:27017"   # host port 27018, to avoid clashing with a local mongod
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - db-network
+    healthcheck:
+      # Initiates the replica set on first start, then reports healthy once it's PRIMARY.
+      test: ["CMD", "mongosh", "--quiet", "--eval", "try { rs.status().myState === 1 ? 0 : quit(1) } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo:27017'}]}); quit(1) }"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
   backend:
     build:
-      context: ./spendly-backend
+      context: ./finance-ai-backend
       dockerfile: Dockerfile.dev
     container_name: spendly-backend-dev
     ports:
@@ -29,22 +49,27 @@ services:
       - .env.backend
     environment:
       - PORT=8000
+      # Overrides .env.backend, so a copied production env can't point dev at the real DB.
+      - MONGO_URI=mongodb://mongo:27017/finance-ai?replicaSet=rs0
     volumes:
-      - ./spendly-backend/index.ts:/app/index.ts
-      - ./spendly-backend/src:/app/src
-      - ./spendly-backend/tsconfig.json:/app/tsconfig.json
+      - ./finance-ai-backend/index.ts:/app/index.ts
+      - ./finance-ai-backend/src:/app/src
+      - ./finance-ai-backend/tsconfig.json:/app/tsconfig.json
     working_dir: /app
     command: ["bun", "--watch", "index.ts"]
     depends_on:
       broker:
         condition: service_healthy
+      mongo:
+        condition: service_healthy
     networks:
       - broker-network
       - api-network
+      - db-network
 
   api:
     build:
-      context: ./spendly-api
+      context: ./finance-ai-api
       dockerfile: Dockerfile.dev
     container_name: spendly-api-dev
     ports:
@@ -53,8 +78,11 @@ services:
       - .env.api
     environment:
       - FIREBASE_CREDENTIALS_PATH=/app/firebase.json
+      # Overrides .env.api, so a copied production env can't point dev at the real DB.
+      - MONGODB_URL=mongodb://mongo:27017/?replicaSet=rs0
+      - MONGODB_DB_NAME=finance-ai
     volumes:
-      - ./spendly-api/app:/app/app
+      - ./finance-ai-api/app:/app/app
       - ./firebase.json:/app/firebase.json:ro
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8002", "--reload", "--reload-dir", "/app/app"]
     depends_on:
@@ -62,8 +90,11 @@ services:
         condition: service_started
       redis:
         condition: service_healthy
+      mongo:
+        condition: service_healthy
     networks:
       - api-network
+      - db-network
 
   redis:
     image: redis:7-alpine
@@ -87,7 +118,7 @@ services:
 
   frontend:
     build:
-      context: ./spendly-frontend
+      context: ./finance-ai-frontend
       dockerfile: Dockerfile.dev
     container_name: spendly-frontend-dev
     ports:
@@ -97,16 +128,16 @@ services:
     environment:
       - NEXT_PUBLIC_APP_ENV=local
     volumes:
-      - ./spendly-frontend/app:/app/app
-      - ./spendly-frontend/components:/app/components
-      - ./spendly-frontend/contexts:/app/contexts
-      - ./spendly-frontend/lib:/app/lib
-      - ./spendly-frontend/services:/app/services
-      - ./spendly-frontend/public:/app/public
-      - ./spendly-frontend/next.config.ts:/app/next.config.ts
-      - ./spendly-frontend/tsconfig.json:/app/tsconfig.json
-      - ./spendly-frontend/postcss.config.mjs:/app/postcss.config.mjs
-      - ./spendly-frontend/components.json:/app/components.json
+      - ./finance-ai-frontend/app:/app/app
+      - ./finance-ai-frontend/components:/app/components
+      - ./finance-ai-frontend/contexts:/app/contexts
+      - ./finance-ai-frontend/lib:/app/lib
+      - ./finance-ai-frontend/services:/app/services
+      - ./finance-ai-frontend/public:/app/public
+      - ./finance-ai-frontend/next.config.ts:/app/next.config.ts
+      - ./finance-ai-frontend/tsconfig.json:/app/tsconfig.json
+      - ./finance-ai-frontend/postcss.config.mjs:/app/postcss.config.mjs
+      - ./finance-ai-frontend/components.json:/app/components.json
     working_dir: /app
     command: ["npm", "run", "dev"]
     depends_on:
@@ -118,9 +149,12 @@ services:
 volumes:
   broker-data:
   redis-data:
+  mongo-data:
 
 networks:
   broker-network:
     driver: bridge
   api-network:
+    driver: bridge
+  db-network:
     driver: bridge

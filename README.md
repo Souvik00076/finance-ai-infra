@@ -66,3 +66,42 @@ MONGO_URI="your-mongodb-uri"
 RABBIT_MQ_URL=amqp://guest:guest@rabbitmq:5672
 PORT=8000
 HD_SIG=your-hookdeck-signature
+```
+
+---
+
+## 🧪 Local development (`docker-compose.dev.yml`)
+
+Runs the broker, Redis, a **local MongoDB**, the backend, the API and the frontend, with live reload.
+
+```bash
+docker compose -f docker-compose.dev.yml up --build
+```
+
+| Service  | URL                                                        |
+|----------|------------------------------------------------------------|
+| Frontend | http://localhost:3001                                      |
+| API      | http://localhost:8002 (docs at `/docs`)                    |
+| Backend  | http://localhost:8000                                      |
+| RabbitMQ | http://localhost:15672                                     |
+| MongoDB  | `mongodb://localhost:27018/finance-ai?directConnection=true` |
+
+MongoDB runs as a single-node replica set (the backend uses transactions). The compose file
+sets `MONGO_URI` / `MONGODB_URL` itself, so dev never uses the production database, even if
+the env files were copied from production.
+
+### Files to create in this folder (all git-ignored)
+
+| File            | Needed for | Variables                                                                                   |
+|-----------------|------------|---------------------------------------------------------------------------------------------|
+| `.env.broker`   | broker, redis | `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS`, `REDIS_USER`, `REDIS_PASSWORD`         |
+| `.env.backend`  | backend    | `RABBIT_MQ_URL` (e.g. `amqp://user:pass@broker:5672`), `GROQ_API_KEY`, `GROQ_MODEL`, `TELEGRAM_BOT_TOKEN`, `HD_SIG`; optional `AI_PROMPT=full`, `AI_JSON_MODE=off` |
+| `.env.api`      | api        | see `finance-ai-api/.env.example`; set `REDIS_URL` (e.g. `redis://user:pass@redis:6379/0`) and include `http://localhost:3001` in `CORS_ORIGINS` |
+| `.env.frontend` | frontend   | can be empty (`NEXT_PUBLIC_APP_ENV=local` is set by compose → API at `localhost:8002`)      |
+| `firebase.json` | api        | Firebase service-account key (Google login)                                                |
+
+Notes:
+- The local database starts empty: log in, then link Telegram/WhatsApp in Settings.
+- Chat messages reach whichever backend the Telegram/Hookdeck webhook points to (production by
+  default). To test chat locally, point the webhook at a tunnel (e.g. ngrok) to `localhost:8000`.
+- Wipe the local database: `docker compose -f docker-compose.dev.yml down && docker volume rm finance-ai-infra_mongo-data`.
